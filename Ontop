@@ -1,0 +1,533 @@
+-- Ll-- Hub11UI (compact UI)
+-- Autor: adaptado por assistente
+-- Observações:
+--  - Interface reduzida para caber mais opções; adicionada ScrollingFrame para rolagem.
+--  - Botões/tamanhos de texto reduzidos, espaçamento menor.
+--  - Mantive lógica prévia (noclip, float, floatV2, floatV3, speed, fov, map trans, save/teleport, open button).
+--  - setGuiVisible global (usado por X, botão open e hotkey).
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+local player = Players.LocalPlayer
+
+-- Parâmetros gerais visuais/funcionais
+local FLOAT_SIZE = Vector3.new(100,3,100)
+local FLOAT_Y_OFFSET = 6
+local FLOAT_LAG = 0.02
+local FLOATV2_SIZE = Vector3.new(12,2,24)
+local FLOATV2_DISTANCE = 24
+local FLOATV2_LIFETIME = 0
+local FLOATV2_COLOR = Color3.fromRGB(50,200,250)
+local FLOATV2_TRANSPARENCY = 0.25
+local FLOATV2_MATERIAL = Enum.Material.Neon
+local FLOATV2_GENERATE_DELAY = 0.1
+local FLOATV2_TAG = "FloatV2_"..HttpService:GenerateGUID(false):sub(1,7)
+local FLOAT_TAG = "Float_"..HttpService:GenerateGUID(false):sub(1,7)
+local PLATFORM_TAG = "Plat_"..HttpService:GenerateGUID(false):sub(1,7)
+local FLOATV2_MAX_PARTS = 120
+local normalSpeed = 16
+local BOOSTED_SPEED = 125
+local DEFAULT_FOV = workspace.CurrentCamera and workspace.CurrentCamera.FieldOfView or 70
+local BOOSTED_FOV = 120
+local mapTransparency = 0.5
+
+-- Tema visual (cores)
+local colBG = Color3.fromRGB(28,24,44)
+local colHeader = Color3.fromRGB(50,38,85)
+local colBtn = Color3.fromRGB(99,102,241)
+local colBtnOn = Color3.fromRGB(52,211,153)
+local colBtnDanger = Color3.fromRGB(239,68,68)
+local colTxt = Color3.fromRGB(240,240,255)
+
+-- Estado UI
+local screenGui, mainFrame
+local isGuiOpen = true
+local openBtn
+
+-- Salvamento de posição
+local savedCFrame, saved = nil, false
+
+-- Estados das features
+local noclipActive = false
+local noclipConn = nil
+local noclipOriginalCanCollide = {}
+
+local noclipBaseActive = false
+local noclipBaseConn = nil
+local noclipBaseOriginal = {}
+
+local speedActive, fovBoostActive, floatActive = false, false, false
+local floatPart, floatConn = nil, nil
+
+local floatV2Active = false
+local floatV2GenConn = nil
+local floatV2Parts = {}
+
+local floatV3Active = false
+local floatV3Conn = nil
+local oldGravity = nil
+local oldJump = nil
+local oldSpeed = nil
+
+local speedBoostActive = false
+local savedWalkSpeedForBoost = nil
+
+local mapTransparentActive = false
+local mapOriginalTransparency = {}
+
+local charAddedConn = nil
+local charRemovingConn = nil
+
+---------------------------------------------------------------------
+-- Utils UI helpers
+---------------------------------------------------------------------
+local function makeUICorner(obj, rad)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, rad or 8)
+    c.Parent = obj
+end
+
+local function makeDraggable(gui, dragBar)
+    local dragging, dragInput, mousePos, guiStartPos = false
+    local dragTarget = dragBar or gui
+    dragTarget.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            mousePos = input.Position
+            guiStartPos = gui.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+    dragTarget.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement then
+            dragInput = input
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if input == dragInput and dragging then
+            local delta = input.Position - mousePos
+            gui.Position = UDim2.new(guiStartPos.X.Scale, guiStartPos.X.Offset+delta.X, guiStartPos.Y.Scale, guiStartPos.Y.Offset+delta.Y)
+        end
+    end)
+end
+
+local function safeGetCharacter(timeout)
+    timeout = timeout or 5
+    if not player then return nil end
+    if player.Character and player.Character.Parent then return player.Character end
+    local ok, char = pcall(function() return player.CharacterAdded:Wait(timeout) end)
+    if ok then return char end
+    return nil
+end
+
+local function safeDisconnect(conn)
+    if conn and conn.Disconnect then
+        pcall(function() conn:Disconnect() end)
+    end
+end
+
+---------------------------------------------------------------------
+-- Feature implementations (mantido comportamento anterior)
+---------------------------------------------------------------------
+local function enableNoclip()
+    local char = safeGetCharacter()
+    if not char then return end
+    noclipOriginalCanCollide = {}
+    for _, part in pairs(char:GetDescendants()) do
+        if part:IsA("BasePart") then
+            noclipOriginalCanCollide[part] = part.CanCollide
+            pcall(function() part.CanCollide = false end)
+        end
+    end
+    if not noclipConn then
+        noclipConn = RunService.Stepped:Connect(function()
+            local c = player and player.Character
+            if not c then return end
+            for _, part in pairs(c:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    if noclipOriginalCanCollide[part] == nil then
+                        noclipOriginalCanCollide[part] = part.CanCollide
+                    end
+                    pcall(function() part.CanCollide = false end)
+                end
+            end
+        end)
+    end
+    noclipActive = true
+end
+
+local function disableNoclip()
+    safeDisconnect(noclipConn)
+    noclipConn = nil
+    for part, orig in pairs(noclipOriginalCanCollide) do
+        if part and part.Parent and part:IsA("BasePart") then
+            pcall(function() part.CanCollide = orig end)
+        end
+    end
+    noclipOriginalCanCollide = {}
+    noclipActive = false
+end
+
+local function setNoclip(state)
+    if state then enableNoclip() else disableNoclip() end
+end
+
+local function enableNoclipBase()
+    local char = safeGetCharacter()
+    if not char then return end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    noclipBaseOriginal = { root = root, canCollide = root.CanCollide }
+    pcall(function() root.CanCollide = false end)
+    if not noclipBaseConn then
+        noclipBaseConn = RunService.Stepped:Connect(function()
+            local c = player and player.Character
+            if not c then return end
+            local r = c:FindFirstChild("HumanoidRootPart")
+            if r then
+                if noclipBaseOriginal.root ~= r then
+                    noclipBaseOriginal = { root = r, canCollide = r.CanCollide }
+                end
+                pcall(function() r.CanCollide = false end)
+            end
+        end)
+    end
+    noclipBaseActive = true
+end
+
+local function disableNoclipBase()
+    safeDisconnect(noclipBaseConn)
+    noclipBaseConn = nil
+    if noclipBaseOriginal and noclipBaseOriginal.root and noclipBaseOriginal.root.Parent then
+        pcall(function() noclipBaseOriginal.root.CanCollide = noclipBaseOriginal.canCollide end)
+    end
+    noclipBaseOriginal = {}
+    noclipBaseActive = false
+end
+
+local function setNoclipBase(state)
+    if state then enableNoclipBase() else disableNoclipBase() end
+end
+
+local function destroyFloatV2Part(part)
+    if not part then return end
+    for i = #floatV2Parts, 1, -1 do
+        if floatV2Parts[i] == part then
+            table.remove(floatV2Parts, i)
+            break
+        end
+    end
+    if part.Parent then pcall(function() part:Destroy() end) end
+end
+
+local function activateFloatV2(state)
+    floatV2Active = state
+    if floatV2GenConn then safeDisconnect(floatV2GenConn) floatV2GenConn = nil end
+    if not floatV2Active then return end
+    local lastPos = nil
+    floatV2GenConn = RunService.Heartbeat:Connect(function()
+        if not floatV2Active then return end
+        local char = player and player.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if not root then return end
+        local look = root.CFrame.LookVector
+        local pos = lastPos == nil and (root.Position + look * FLOATV2_DISTANCE) or (lastPos + look * FLOATV2_SIZE.Z)
+        lastPos = pos
+        local part = Instance.new("Part")
+        part.Size = FLOATV2_SIZE
+        part.Anchored = true
+        part.CanCollide = true
+        part.Transparency = FLOATV2_TRANSPARENCY
+        part.Color = FLOATV2_COLOR
+        part.Material = FLOATV2_MATERIAL
+        part.Name = FLOATV2_TAG
+        part.CFrame = CFrame.new(pos)
+        part.Parent = workspace
+        table.insert(floatV2Parts, part)
+        while #floatV2Parts > FLOATV2_MAX_PARTS do
+            local oldest = table.remove(floatV2Parts, 1)
+            if oldest and oldest.Parent then pcall(function() oldest:Destroy() end) end
+        end
+        if FLOATV2_LIFETIME > 0 then
+            task.delay(FLOATV2_LIFETIME, function() if part and part.Parent then destroyFloatV2Part(part) end end)
+        end
+        task.wait(FLOATV2_GENERATE_DELAY)
+    end)
+end
+
+local function stopFloatV2()
+    floatV2Active = false
+    if floatV2GenConn then safeDisconnect(floatV2GenConn) floatV2GenConn = nil end
+    for _, p in ipairs(floatV2Parts) do if p and p.Parent then pcall(function() p:Destroy() end) end end
+    floatV2Parts = {}
+end
+
+local function activateFloat(state)
+    floatActive = state
+    if floatConn then safeDisconnect(floatConn) floatConn = nil end
+    if floatPart and floatPart.Parent then pcall(function() floatPart:Destroy() end) floatPart = nil end
+    if not floatActive then return end
+    local char = safeGetCharacter()
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then floatActive = false return end
+    floatPart = Instance.new("Part")
+    floatPart.Name = FLOAT_TAG
+    floatPart.Anchored = true
+    floatPart.CanCollide = true
+    floatPart.Transparency = 0.28
+    floatPart.Color = Color3.fromRGB(127,0,255)
+    floatPart.Size = FLOAT_SIZE
+    floatPart.CFrame = CFrame.new(root.Position - Vector3.new(0,FLOAT_Y_OFFSET,0))
+    floatPart.Parent = workspace
+    floatConn = RunService.Heartbeat:Connect(function()
+        if not (floatActive and floatPart and floatPart.Parent) then return end
+        local char = player.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if not root then return end
+        local targetX = root.Position.X
+        local targetZ = root.Position.Z
+        if (Vector3.new(floatPart.Position.X,0,floatPart.Position.Z) - Vector3.new(targetX,0,targetZ)).Magnitude > 1 then
+            floatPart.Position = Vector3.new(targetX, floatPart.Position.Y, targetZ)
+        end
+        local targetY = root.Position.Y - FLOAT_Y_OFFSET
+        if floatPart.Position.Y > targetY then
+            floatPart.Position = Vector3.new(floatPart.Position.X, floatPart.Position.Y + (targetY - floatPart.Position.Y) * FLOAT_LAG, floatPart.Position.Z)
+        else
+            floatPart.Position = Vector3.new(floatPart.Position.X, math.min(targetY, floatPart.Position.Y + 1.7), floatPart.Position.Z)
+        end
+    end)
+end
+
+local function stopFloat()
+    floatActive = false
+    if floatConn then safeDisconnect(floatConn) floatConn = nil end
+    if floatPart and floatPart.Parent then pcall(function() floatPart:Destroy() end) end
+    floatPart = nil
+end
+
+local function activateFloatV3(state)
+    if floatV3Conn then safeDisconnect(floatV3Conn) floatV3Conn = nil end
+    if not state then
+        if oldGravity ~= nil then pcall(function() workspace.Gravity = oldGravity end) end
+        if player and player.Character then
+            local hum = player.Character:FindFirstChildWhichIsA("Humanoid")
+            if hum then
+                if oldJump ~= nil then pcall(function() hum.JumpPower = oldJump end) end
+                if oldSpeed ~= nil then pcall(function() hum.WalkSpeed = oldSpeed end) end
+            end
+        end
+        oldGravity = nil oldJump = nil oldSpeed = nil
+        floatV3Active = false
+        return
+    end
+    if oldGravity == nil then oldGravity = workspace.Gravity end
+    pcall(function() workspace.Gravity = 0 end)
+    local char = safeGetCharacter()
+    local hum = char and char:FindFirstChildWhichIsA("Humanoid")
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if hum then
+        if oldJump == nil then oldJump = hum.JumpPower end
+        if oldSpeed == nil then oldSpeed = hum.WalkSpeed end
+        pcall(function() hum.JumpPower = 0 end)
+        pcall(function() hum.WalkSpeed = 35 end)
+    end
+    floatV3Conn = RunService.Heartbeat:Connect(function()
+        if not floatV3Active then return end
+        local char = player.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildWhichIsA("Humanoid")
+        if not (root and hum) then return end
+        local move = Vector3.new()
+        local cam = workspace.CurrentCamera
+        local forward = cam and cam.CFrame.LookVector or Vector3.new(0,0,-1)
+        local right = cam and cam.CFrame.RightVector or Vector3.new(1,0,0)
+        if UserInputService:IsKeyDown(Enum.KeyCode.W) then move = move + Vector3.new(forward.X, forward.Y, forward.Z) end
+        if UserInputService:IsKeyDown(Enum.KeyCode.S) then move = move - Vector3.new(forward.X, forward.Y, forward.Z) end
+        if UserInputService:IsKeyDown(Enum.KeyCode.A) then move = move - Vector3.new(right.X, right.Y, right.Z) end
+        if UserInputService:IsKeyDown(Enum.KeyCode.D) then move = move + Vector3.new(right.X, right.Y, right.Z) end
+        if UserInputService:IsKeyDown(Enum.KeyCode.E) then move = move + Vector3.new(0,1,0) end
+        if UserInputService:IsKeyDown(Enum.KeyCode.Q) then move = move - Vector3.new(0,1,0) end
+        if move.Magnitude > 0 then root.Velocity = move.Unit * 38 else root.Velocity = Vector3.new(0,0,0) end
+    end)
+    floatV3Active = true
+end
+
+local function createPlatform()
+    local char = player.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if root then
+        local barrier = Instance.new("Part")
+        barrier.Size = FLOAT_SIZE
+        barrier.Anchored = true
+        barrier.CanCollide = true
+        barrier.Transparency = 0.28
+        barrier.Color = Color3.fromRGB(127,0,255)
+        barrier.CFrame = CFrame.new(root.Position - Vector3.new(0,FLOAT_Y_OFFSET,0))
+        barrier.Name = PLATFORM_TAG
+        barrier.Parent = workspace
+    end
+end
+
+local function removePlatforms()
+    for _, p in ipairs(workspace:GetChildren()) do
+        if p:IsA("BasePart") and p.Name == PLATFORM_TAG then
+            pcall(function() p:Destroy() end)
+        end
+    end
+end
+
+local function toggleSpeedBoost(state)
+    speedBoostActive = state
+    local char = player.Character
+    if not char then return end
+    local hum = char:FindFirstChildWhichIsA("Humanoid")
+    if not hum then return end
+    if speedBoostActive then
+        savedWalkSpeedForBoost = hum.WalkSpeed
+        pcall(function() hum.WalkSpeed = BOOSTED_SPEED end)
+    else
+        pcall(function()
+            if savedWalkSpeedForBoost then hum.WalkSpeed = savedWalkSpeedForBoost else hum.WalkSpeed = normalSpeed end
+        end)
+        savedWalkSpeedForBoost = nil
+    end
+end
+
+local function toggleFOVBoost(state)
+    fovBoostActive = state
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    if fovBoostActive then
+        DEFAULT_FOV = cam.FieldOfView or DEFAULT_FOV
+        cam.FieldOfView = BOOSTED_FOV
+    else
+        cam.FieldOfView = DEFAULT_FOV
+    end
+end
+
+local function setMapTransparency(state)
+    mapTransparentActive = state
+    if mapTransparentActive then
+        mapOriginalTransparency = {}
+        local char = player.Character
+        for _, inst in ipairs(workspace:GetDescendants()) do
+            if inst:IsA("BasePart") then
+                if not inst:IsDescendantOf(workspace.Terrain) and not (char and inst:IsDescendantOf(char)) then
+                    mapOriginalTransparency[inst] = inst.Transparency
+                    pcall(function() inst.Transparency = mapTransparency end)
+                end
+            end
+        end
+    else
+        for inst, t in pairs(mapOriginalTransparency) do
+            if inst and inst.Parent then pcall(function() inst.Transparency = t end) end
+        end
+        mapOriginalTransparency = {}
+    end
+end
+
+local function cleanupAll()
+    setNoclip(false)
+    setNoclipBase(false)
+    stopFloat()
+    stopFloatV2()
+    activateFloatV3(false)
+    toggleSpeedBoost(false)
+    toggleFOVBoost(false)
+    setMapTransparency(false)
+    removePlatforms()
+    for _, v in ipairs(workspace:GetDescendants()) do
+        if v:IsA("BasePart") and (v.Name == FLOATV2_TAG or v.Name == FLOAT_TAG or v.Name == PLATFORM_TAG) then
+            pcall(function() v:Destroy() end)
+        end
+    end
+end
+
+---------------------------------------------------------------------
+-- Character handlers
+---------------------------------------------------------------------
+local function onCharacterAdded(char)
+    task.defer(function()
+        if noclipActive then enableNoclip() end
+        if noclipBaseActive then enableNoclipBase() end
+        if floatActive then activateFloat(true) end
+        if floatV2Active then activateFloatV2(true) end
+        if floatV3Active then activateFloatV3(true) end
+        if speedBoostActive then toggleSpeedBoost(true) end
+        if fovBoostActive then toggleFOVBoost(true) end
+        if mapTransparentActive then setMapTransparency(true) end
+    end)
+end
+
+local function onCharacterRemoving(char) end
+
+if charAddedConn then safeDisconnect(charAddedConn) charAddedConn = nil end
+if charRemovingConn then safeDisconnect(charRemovingConn) charRemovingConn = nil end
+charAddedConn = player.CharacterAdded:Connect(onCharacterAdded)
+charRemovingConn = player.CharacterRemoving:Connect(onCharacterRemoving)
+
+---------------------------------------------------------------------
+-- UI build (compact; ScrollingFrame)
+---------------------------------------------------------------------
+local function createToggleButton(parent, text, initState, callback)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, 0, 0, 24)
+    btn.BackgroundColor3 = initState and colBtnOn or colBtn
+    btn.TextColor3 = colTxt
+    btn.Font = Enum.Font.SourceSansSemibold
+    btn.TextSize = 12
+    btn.Text = text
+    btn.AutoButtonColor = false
+    btn.Parent = parent
+    makeUICorner(btn, 6)
+    btn.MouseButton1Click:Connect(function()
+        local newState = not initState
+        initState = newState
+        btn.BackgroundColor3 = initState and colBtnOn or colBtn
+        pcall(function() callback(initState) end)
+    end)
+    return btn
+end
+
+local function ensureSingleGui()
+    if not player or not player:FindFirstChild("PlayerGui") then return nil end
+    local pg = player:FindFirstChild("PlayerGui")
+    for _, child in ipairs(pg:GetChildren()) do
+        if child:IsA("ScreenGui") and child.Name == "Hub11UI" then
+            pcall(function() child:Destroy() end)
+        end
+    end
+    local sg = Instance.new("ScreenGui")
+    sg.ResetOnSpawn = false
+    sg.Name = "Hub11UI"
+    sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    sg.Parent = pg
+    return sg
+end
+
+function buildUI()
+    screenGui = ensureSingleGui()
+    if not screenGui then return end
+
+    -- open button (top-right)
+    openBtn = Instance.new("TextButton")
+    openBtn.Name = "Hub11UI_OpenBtn"
+    openBtn.Size = UDim2.new(0, 36, 0, 36)
+    openBtn.Position = UDim2.new(1, -10, 0, 10)
+    openBtn.AnchorPoint = Vector2.new(1, 0)
+    openBtn.BackgroundColor3 = colBtn
+    openBtn.Text = "≡"
+    openBtn.TextColor3 = colTxt
+    openBtn.Font = Enum.Font.SourceSansBold
+    openBtn.TextSize = 16
+    openBtn.Parent = screenGui
+    makeUICorner(openBtn, 8)
+    openBtn.ZIndex = 10000
+    op
